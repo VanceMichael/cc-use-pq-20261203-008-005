@@ -4,6 +4,9 @@ import { clearanceFor } from "./clearance.js";
 import type { Decisions } from "./clearance.js";
 import { gateNote } from "./gates.js";
 import type { GateBook, Refusals } from "./gates.js";
+import { temperatureTodo } from "./coldchain.js";
+import type { ColdChain } from "./coldchain.js";
+import type { Custody } from "./custody.js";
 import { allow, available, digest, distinct, fields, id, integer,
   lookup, requireThat, scoped, sum } from "../rules.js";
 import type { Context, Data } from "../rules.js";
@@ -44,7 +47,8 @@ export interface Manifests {
 }
 
 export function draftManifest(slot: Slot, bookings: Bookings, gates: GateBook,
-  decisions: Decisions, refusals: Refusals): Pick<Manifest, "rows" | "omissions" | "total"> {
+  decisions: Decisions, refusals: Refusals, cold: ColdChain, custody: Custody,
+  now: number): Pick<Manifest, "rows" | "omissions" | "total"> {
   const candidates = Object.values(bookings).filter(item => item.slot === slot.id)
     .sort((left, right) => left.id.localeCompare(right.id));
   const rows: ManifestRow[] = [];
@@ -52,6 +56,7 @@ export function draftManifest(slot: Slot, bookings: Bookings, gates: GateBook,
   for (const booking of candidates) {
     switch (booking.state) {
       case "ready": {
+        requireThat(!temperatureTodo(cold, custody, booking, now), "quality-review-pending", booking.id);
         const note = gateNote(gates, booking.id);
         const approval = clearanceFor(decisions, booking.id, note.hash);
         rows.push({
@@ -85,7 +90,7 @@ export function draftManifest(slot: Slot, bookings: Bookings, gates: GateBook,
 }
 
 export function issueManifest(manifests: Manifests, slots: Slots, bookings: Bookings, gates: GateBook,
-  decisions: Decisions, refusals: Refusals, input: Data, ctx: Context): Manifest {
+  decisions: Decisions, refusals: Refusals, cold: ColdChain, custody: Custody, input: Data, ctx: Context): Manifest {
   allow(ctx.actor, "clerk");
   fields(input, ["id", "slot", "revision"]);
   const key = id(input.id);
@@ -95,7 +100,7 @@ export function issueManifest(manifests: Manifests, slots: Slots, bookings: Book
   requireThat(slot.state !== "closed", "manifest-sealed", slot.id);
   requireThat(slot.revision === integer(input.revision, "slot revision"), "stale-slot", slot.id);
   requireThat(ctx.now >= slot.departs, "departure-too-early", slot.id);
-  const material = draftManifest(slot, bookings, gates, decisions, refusals);
+  const material = draftManifest(slot, bookings, gates, decisions, refusals, cold, custody, ctx.now);
   const body = { ...material, id: key, slot: slot.id, origin: slot.origin, destination: slot.destination,
     issuedAt: ctx.now, issuedBy: ctx.actor.name };
   const manifest = { ...body, hash: digest(body) };

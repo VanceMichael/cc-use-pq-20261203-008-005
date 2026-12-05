@@ -1,10 +1,11 @@
 import type { Slot } from "../booking/calendar.js";
 import type { Booking } from "../booking/reservations.js";
+import { temperatureTodo } from "./coldchain.js";
 import { allow, digest, fields, id, lookup, scoped, sum } from "../rules.js";
 import type { Context, Data } from "../rules.js";
 import type { State } from "../ledger/state.js";
 
-type Blocker = "inspection" | "placement" | "seal-conflict";
+type Blocker = "inspection" | "placement" | "seal-conflict" | "quality";
 type Stage = "waiting" | "prepared" | "excluded" | "blocked";
 
 interface Candidate {
@@ -19,7 +20,7 @@ interface Candidate {
   units?: number;
 }
 
-function inspectCandidate(state: State, booking: Booking): Candidate {
+function inspectCandidate(state: State, booking: Booking, now: number): Candidate {
   const body = { booking: booking.id, version: booking.revision };
   if (booking.state === "booked") {
     return { ...body, stage: "waiting" };
@@ -36,10 +37,16 @@ function inspectCandidate(state: State, booking: Booking): Candidate {
     return { ...body, stage: "blocked", blocker: "inspection" };
   }
   const placement = state.yard.placements[state.yard.byBooking[booking.id] ?? ""];
-  if (!placement || placement.removed || placement.measurement !== note.hash) {
+  const stay = state.yard.stays[state.yard.stayByBooking[booking.id] ?? ""];
+  const stagedHash = placement && !placement.removed && placement.measurement === note.hash ? placement.hash
+    : stay && !stay.to && stay.measurement === note.hash ? stay.hash : undefined;
+  if (!stagedHash) {
     return { ...body, stage: "blocked", blocker: "placement" };
   }
-  return { ...body, stage: "prepared", clearance: approval.hash, placement: placement.hash,
+  if (temperatureTodo(state.cold, state.custody, booking, now)) {
+    return { ...body, stage: "blocked", blocker: "quality" };
+  }
+  return { ...body, stage: "prepared", clearance: approval.hash, placement: stagedHash,
     seal: note.seal, kg: note.load.kg, units: note.load.units };
 }
 
@@ -55,11 +62,11 @@ function applyConflicts(rows: Candidate[]) {
     : row);
 }
 
-export function preparation(state: State, slot: Slot) {
+export function preparation(state: State, slot: Slot, now: number) {
   const rows = applyConflicts(Object.values(state.bookings)
     .filter(item => item.slot === slot.id)
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map(item => inspectCandidate(state, item)));
+    .map(item => inspectCandidate(state, item, now)));
   const prepared = rows.filter(row => row.stage === "prepared");
   const manifest = state.manifests.bySlot[slot.id];
   const problems = rows.filter(row => row.stage === "blocked");
@@ -75,7 +82,7 @@ export function reviewDeparture(state: State, input: Data, ctx: Context) {
   if (ctx.actor.role === "clerk") {
     scoped(ctx.actor, slot.origin);
   }
-  const status = preparation(state, slot);
+  const status = preparation(state, slot, ctx.now);
   const allowedAt = slot.departs;
   return { ...status, allowedAt, mayDepart: ctx.now >= allowedAt && slot.state !== "closed" && !status.problems.length };
 }

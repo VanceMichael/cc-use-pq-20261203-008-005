@@ -8,6 +8,9 @@ import type { Decisions } from "../terminal/clearance.js";
 import type { Manifests } from "../terminal/manifests.js";
 import type { Receiving } from "../terminal/receipts.js";
 import type { Mailbox } from "../delivery/mailbox.js";
+import { emptyColdChain } from "../terminal/coldchain.js";
+import type { ColdChain } from "../terminal/coldchain.js";
+import type { Custody } from "../terminal/custody.js";
 
 import type { Yard } from "../terminal/yard.js";
 
@@ -24,6 +27,8 @@ export interface State {
   statements: Statements;
   mailbox: Mailbox;
   yard: Yard;
+  custody: Custody;
+  cold: ColdChain;
 }
 
 export function emptyState(): State {
@@ -39,6 +44,8 @@ export function emptyState(): State {
     ledger: { bills: {}, byBooking: {}, credits: {} },
     statements: {},
     mailbox: {},
-    yard: { bays: {}, placements: {}, byBooking: {} },
+    yard: { bays: {}, placements: {}, byBooking: {}, stays: {}, stayByBooking: {} },
+    custody: {},
+    cold: emptyColdChain(),
   };
 }

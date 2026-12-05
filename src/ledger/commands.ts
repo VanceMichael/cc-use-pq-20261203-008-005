@@ -9,9 +9,10 @@ import { issueManifest } from "../terminal/manifests.js";
 import { recordReceipt, resolveReceipt } from "../terminal/receipts.js";
 import { acknowledge, claim, delay, enqueue } from "../delivery/mailbox.js";
 import { reviewDeparture } from "../terminal/readiness.js";
+import { dispose, recordOutage, recordReport, recoverCooling } from "../terminal/coldchain.js";
 import { id, requireThat } from "../rules.js";
 import type { Context, Data } from "../rules.js";
-import { clearBay, loadTrain, place, preventStagedChange, registerBay } from "../terminal/yard.js";
+import { clearBay, loadTrain, moveBay, place, preventStagedChange, registerBay, toPlatform } from "../terminal/yard.js";
 import type { State } from "./state.js";
 
 export function apply(state: State, command: string, input: Data, ctx: Context): unknown {
@@ -36,9 +37,22 @@ export function apply(state: State, command: string, input: Data, ctx: Context):
     case "yard.open":
       return registerBay(state.yard, input, ctx);
     case "yard.place":
-      return place(state.yard, state.gates, state.bookings, state.slots, input, ctx);
+      return place(state.yard, state.gates, state.bookings, state.slots, state.cold, state.custody, input, ctx);
+    case "yard.move":
+      return moveBay(state.yard, state.bookings, state.slots, state.cold, state.custody, input, ctx);
+    case "yard.platform":
+      return toPlatform(state.yard, state.bookings, state.slots, state.cold, state.custody, input, ctx);
     case "yard.remove":
-      return clearBay(state.yard, input, ctx);
+      return clearBay(state.yard, state.custody, input, ctx);
+    case "cooling.fail":
+      return recordOutage(state.cold, state.yard, input, ctx);
+    case "cooling.recover":
+      return recoverCooling(state.cold, state.yard, input, ctx);
+    case "cooling.report":
+      return recordReport(state.cold, state.yard, input, ctx);
+    case "quality.dispose":
+      return dispose(state.cold, state.custody, state.bookings, state.slots, state.gates, state.refusals,
+        state.yard, input, ctx);
     case "gate.measure":
       preventStagedChange(state.yard, id(input.booking));
       return measure(state.gates, state.bookings, state.slots, input, ctx);
@@ -54,8 +68,8 @@ export function apply(state: State, command: string, input: Data, ctx: Context):
         requireThat(token === preview.token, "departure-preview-stale", preview.slot);
       }
       const manifest = issueManifest(state.manifests, state.slots, state.bookings, state.gates, state.decisions,
-        state.refusals, payload, ctx);
-      loadTrain(state.yard, manifest.rows, ctx);
+        state.refusals, state.cold, state.custody, payload, ctx);
+      loadTrain(state.yard, state.custody, manifest.rows, manifest.id, ctx);
       enqueue(state.mailbox, "manifest", manifest.id, manifest.destination, manifest.hash, ctx);
       return manifest;
     }
@@ -69,11 +83,12 @@ export function apply(state: State, command: string, input: Data, ctx: Context):
       return resolveReceipt(state.receiving, state.manifests, state.bookings, input, ctx);
     case "bill.issue":
       return generateBill(state.ledger, state.slots, state.bookings, state.manifests, state.receiving,
-        state.refusals, input, ctx);
+        state.refusals, state.cold, state.custody, input, ctx);
     case "bill.credit":
       return issueCredit(state.ledger, input, ctx);
     case "statement.issue": {
-      const statement = issueStatement(state.statements, state.ledger, state.manifests, state.bookings, input, ctx);
+      const statement = issueStatement(state.statements, state.ledger, state.manifests, state.bookings,
+        state.cold, state.custody, input, ctx);
       enqueue(state.mailbox, "statement", statement.id, statement.carrier, statement.hash, ctx);
       return statement;
     }

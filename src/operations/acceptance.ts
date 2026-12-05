@@ -53,7 +53,8 @@ export async function acceptance(): Promise<void> {
     await accepted(finance, "tariff.publish", sampleRates());
     const slot = await accepted(planner, "slot.open", sampleSlot());
     await accepted(planner, "yard.open", { id: "cold", terminal: "kunming", capacity: 4, chilled: true });
-    const terms = { slot: "slot-one", kind: "chilled", load: { kg: 735, units: 3 } };
+    const terms = { slot: "slot-one", kind: "chilled", load: { kg: 735, units: 3 },
+      temp: { min: 0, max: 4, maxExposureMs: 1_800_000 } };
     const { result: estimate } = await accepted<{ termsHash: string }>(carrier, "booking.estimate", terms, false);
     const request = { ...terms, id: "cargo", consignment: "crate", termsHash: estimate.termsHash };
     const booked = await accepted(carrier, "booking.reserve", request, true, "book-once");

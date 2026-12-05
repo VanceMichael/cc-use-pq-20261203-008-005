@@ -2,6 +2,7 @@ import { allow, fields, id, integer, lookup, requireThat, scoped, sum } from "..
 import type { Context, Data } from "../rules.js";
 import { activeLoad } from "../booking/reservations.js";
 import type { Booking, BookingState } from "../booking/reservations.js";
+import { temperatureTodo } from "../terminal/coldchain.js";
 import type { State } from "./state.js";
 
 const priority: Readonly<Record<BookingState, number>> = {
@@ -54,6 +55,7 @@ export function board(state: State, input: Data, ctx: Context) {
     missingReceipt: [],
     needRuling: [],
     needBill: [],
+    needQuality: [],
   };
   for (const booking of selected) {
     const receipt = state.receiving.byBooking[booking.id];
@@ -63,7 +65,7 @@ export function board(state: State, input: Data, ctx: Context) {
     if (booking.state === "present") {
       actions.needInspection!.push(booking.id);
     }
-    if (booking.state === "ready" && !state.yard.byBooking[booking.id]) {
+    if (booking.state === "ready" && !state.yard.byBooking[booking.id] && !state.yard.stayByBooking[booking.id]) {
       actions.needPlacement!.push(booking.id);
     }
     if (booking.state === "departed") {
@@ -72,6 +74,9 @@ export function board(state: State, input: Data, ctx: Context) {
     if (["received", "denied", "no-show"].includes(booking.state) && slot.state === "closed"
       && !state.ledger.byBooking[booking.id]) {
       actions.needBill!.push(booking.id);
+    }
+    if (temperatureTodo(state.cold, state.custody, booking, ctx.now)) {
+      actions.needQuality!.push(booking.id);
     }
   }
   const manifestKey = state.manifests.bySlot[slot.id];

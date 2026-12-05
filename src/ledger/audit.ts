@@ -1,6 +1,7 @@
 import { digest } from "../rules.js";
 import { slotLoad } from "../booking/reservations.js";
 import { yardIssues } from "../terminal/yard.js";
+import { custodyIssues } from "../terminal/custody.js";
 import type { State } from "./state.js";
 
 export interface Issue {
@@ -31,8 +32,14 @@ function verifyManifests(state: State, record: Report) {
     record("manifest quantity", manifest.id, digest(manifest.total) === digest(combined));
     for (const row of manifest.rows) {
       const placement = Object.values(state.yard.placements).find(item => item.booking === row.booking
-        && item.measurement === row.measurement && item.removed?.reason === "departed");
-      record("loading placement", row.booking, placement?.removed?.at === manifest.issuedAt);
+        && item.measurement === row.measurement && item.removed?.reason === "departed"
+        && item.removed.at === manifest.issuedAt);
+      const stay = Object.values(state.yard.stays).find(item => item.booking === row.booking
+        && item.measurement === row.measurement && item.to === manifest.issuedAt);
+      const loading = (state.custody[row.booking] ?? []).find(segment => segment.kind === "loading"
+        && segment.ref === manifest.id);
+      record("loading placement", row.booking, loading?.from === manifest.issuedAt
+        && Boolean(placement || stay));
       const note = measurements.get(row.measurement);
       const decision = decisions.get(row.clearance);
       record("manifest row", row.booking, note?.booking === row.booking
@@ -102,6 +109,37 @@ function verifyFinancials(state: State, record: Report) {
   }
 }
 
+function verifyColdChain(state: State, record: Report) {
+  for (const outage of Object.values(state.cold.outages)) {
+    const { hash, recoveredAt, ...body } = outage;
+    record("cooling outage", outage.id, digest(body) === hash
+      && (recoveredAt === undefined || recoveredAt >= outage.startedAt)
+      && state.yard.bays[outage.bay]?.chilled === true
+      && state.yard.bays[outage.bay]?.terminal === outage.terminal);
+  }
+  for (const report of Object.values(state.cold.reports)) {
+    const { hash, ...body } = report;
+    const spansOk = report.spans.every((span, index) => span.from < span.to
+      && (index === 0 || report.spans[index - 1]!.to <= span.from));
+    record("temperature report", report.id, digest(body) === hash && spansOk
+      && Boolean(state.yard.bays[report.bay])
+      && state.yard.bays[report.bay]?.terminal === report.terminal);
+  }
+  for (const disposition of Object.values(state.cold.quality.records)) {
+    const { hash, ...body } = disposition;
+    const prior = disposition.supersedes ? state.cold.quality.records[disposition.supersedes] : undefined;
+    record("quality disposition", disposition.id, digest(body) === hash
+      && Boolean(state.bookings[disposition.booking]?.temp)
+      && (!disposition.supersedes || prior?.booking === disposition.booking));
+  }
+  for (const [booking, key] of Object.entries(state.cold.quality.byBooking)) {
+    record("quality reference", booking, state.cold.quality.records[key]?.booking === booking);
+  }
+  for (const key of custodyIssues(state.custody, state.yard, state.manifests)) {
+    record("custody chain", key, false);
+  }
+}
+
 export function inspectState(state: State): Issue[] {
   const issues: Issue[] = [];
   const record: Report = (type, key, healthy) => {
@@ -131,6 +169,7 @@ export function inspectState(state: State): Issue[] {
   verifyManifests(state, record);
   verifyReceipts(state, record);
   verifyFinancials(state, record);
+  verifyColdChain(state, record);
   for (const entry of Object.values(state.mailbox)) {
     const source = entry.topic === "manifest" ? state.manifests.items[entry.item]
       : entry.topic === "receipt" ? state.receiving.batches[entry.item] : state.statements[entry.item];

@@ -2,6 +2,8 @@ import { bookingWindow, classes, normalizeLoad, routeMatches, summarizeUsage, us
 import type { CargoClass, Slot, Slots, WindowLoad } from "./calendar.js";
 import { charges, effective, quote } from "../finance/prices.js";
 import type { PriceBooks, Quote } from "../finance/prices.js";
+import { normalizeTemp } from "../terminal/coldchain.js";
+import type { TempTerms } from "../terminal/coldchain.js";
 import { allow, available, digest, fields, id, integer, lookup, option,
   requireThat, scoped, sum, text } from "../rules.js";
 import type { Context, Data } from "../rules.js";
@@ -25,6 +27,7 @@ export interface Booking {
   kind: CargoClass;
   booked: WindowLoad;
   measured?: WindowLoad;
+  temp?: TempTerms;
   quote: Quote;
   state: BookingState;
   createdAt: number;
@@ -54,30 +57,34 @@ function makeTerms(bookings: Bookings, slots: Slots, prices: PriceBooks, input: 
   bookingWindow(slot, now);
   const cargoClass = option(input.kind, classes, "cargo class");
   requireThat(slot.accepts.includes(cargoClass), "cargo-not-accepted", slot.id);
+  const temp = cargoClass === "chilled" ? normalizeTemp(input.temp) : undefined;
+  requireThat(cargoClass === "chilled" || input.temp === undefined, "temp-not-applicable",
+    "dry cargo has no temperature terms", 400);
   const load = normalizeLoad(input.load);
   useCapacity(slot, slotLoad(bookings, slot.id), load);
-  return { slot, cargoClass, load, quote: quote(effective(prices, slot.priceBook, now), cargoClass, load) };
+  return { slot, cargoClass, temp, load, quote: quote(effective(prices, slot.priceBook, now), cargoClass, load) };
 }
 
 export function estimate(bookings: Bookings, slots: Slots, prices: PriceBooks, input: Data, ctx: Context) {
   allow(ctx.actor, "carrier");
-  fields(input, ["slot", "kind", "load"]);
+  fields(input, ["slot", "kind", "load", "temp"]);
   const terms = makeTerms(bookings, slots, prices, input, ctx.now);
   const termsHash = digest({ slot: terms.slot.id, revision: terms.slot.revision,
-    carrier: ctx.actor.scope, kind: terms.cargoClass, load: terms.load, quote: terms.quote });
+    carrier: ctx.actor.scope, kind: terms.cargoClass, temp: terms.temp, load: terms.load, quote: terms.quote });
   return { termsHash, ...terms };
 }
 
 export function reserve(bookings: Bookings, slots: Slots, prices: PriceBooks, input: Data, ctx: Context): Booking {
   allow(ctx.actor, "carrier");
-  fields(input, ["id", "consignment", "slot", "kind", "load", "termsHash"]);
+  fields(input, ["id", "consignment", "slot", "kind", "load", "temp", "termsHash"]);
   const key = id(input.id);
   available(bookings, key, "booking");
   const consignment = id(input.consignment, "consignment");
   requireThat(!Object.values(bookings).some(booking => booking.carrier === ctx.actor.scope
     && booking.consignment === consignment && !["cancelled", "denied", "no-show"].includes(booking.state)),
   "consignment-in-use", consignment);
-  const terms = estimate(bookings, slots, prices, { slot: input.slot, kind: input.kind, load: input.load }, ctx);
+  const terms = estimate(bookings, slots, prices,
+    { slot: input.slot, kind: input.kind, load: input.load, temp: input.temp }, ctx);
   requireThat(terms.termsHash === input.termsHash, "quote-changed", "request a current estimate");
   const booking: Booking = {
     id: key,
@@ -86,6 +93,7 @@ export function reserve(bookings: Bookings, slots: Slots, prices: PriceBooks, in
     slot: terms.slot.id,
     kind: terms.cargoClass,
     booked: terms.load,
+    temp: terms.temp,
     quote: terms.quote,
     createdAt: ctx.now,
     state: "booked",

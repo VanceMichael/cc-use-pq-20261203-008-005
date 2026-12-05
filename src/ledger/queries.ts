@@ -1,8 +1,9 @@
 import { estimate, getBooking, slotLoad } from "../booking/reservations.js";
 import { viewBill } from "../finance/settlement.js";
-import { readStatement, statementRows } from "../finance/statements.js";
+import { readStatement, statementLater, statementRows } from "../finance/statements.js";
 import { unsettled } from "../terminal/receipts.js";
 import { pending } from "../delivery/mailbox.js";
+import { assess, temperatureTodo, tempStatus } from "../terminal/coldchain.js";
 import { allow, fields, id, lookup, requireThat, scoped } from "../rules.js";
 import type { Data, Context } from "../rules.js";
 import { bayStatus } from "../terminal/yard.js";
@@ -30,8 +31,13 @@ function checkReference(state: State, data: Data, ctx: Context) {
   const receiptLink = state.receiving.byBooking[booking.id];
   const receipt = receiptLink && state.receiving.batches[receiptLink.batch]?.rows[receiptLink.index];
   const resolution = state.receiving.resolutions[booking.id];
+  const temperature = booking.temp ? {
+    terms: booking.temp,
+    ...assess(state.cold, state.custody, booking, ctx.now),
+    todo: temperatureTodo(state.cold, state.custody, booking, ctx.now),
+  } : undefined;
   return {
-    booking, measurements, inspections, receipt, resolution,
+    booking, measurements, inspections, receipt, resolution, temperature,
     refusal: state.refusals[booking.id],
     bill: state.ledger.byBooking[booking.id],
     manifest: state.manifests.bySlot[slot.id],
@@ -95,15 +101,21 @@ export function readModel(state: State, command: string, data: Data, ctx: Contex
       return estimate(state.bookings, state.slots, state.prices, data, ctx);
     case "booking.trace":
       return checkReference(state, data, ctx);
+    case "temp.status":
+      return tempStatus(state.cold, state.custody, state.bookings, state.slots, data, ctx);
     case "manifest.status":
       return terminalManifests(state, data, ctx);
     case "bill.get":
       fields(data, ["id"]);
       return viewBill(state.ledger, id(data.id), ctx);
     case "statement.preview":
-      return statementRows(state.ledger, state.manifests, state.bookings, data, ctx);
+      return statementRows(state.statements, state.ledger, state.manifests, state.bookings,
+        state.cold, state.custody, data, ctx);
     case "statement.get":
       return readStatement(state.statements, data, ctx);
+    case "statement.later":
+      return statementLater(state.statements, state.ledger, state.manifests, state.bookings,
+        state.cold, state.custody, data, ctx);
     case "delivery.pending":
       fields(data, []);
       return pending(state.mailbox, ctx);

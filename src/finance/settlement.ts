@@ -6,6 +6,9 @@ import type { Manifests } from "../terminal/manifests.js";
 import type { Refusals } from "../terminal/gates.js";
 import { receiptFor } from "../terminal/receipts.js";
 import type { Receiving } from "../terminal/receipts.js";
+import { temperatureTodo } from "../terminal/coldchain.js";
+import type { ColdChain } from "../terminal/coldchain.js";
+import type { Custody } from "../terminal/custody.js";
 import { allow, available, digest, fields, fingerprint, id, integer, lookup, requireThat,
   scoped, sum, text } from "../rules.js";
 import type { Context, Data } from "../rules.js";
@@ -48,7 +51,8 @@ export interface Ledger {
   credits: Record<string, Credit>;
 }
 
-function billable(booking: Booking, receiving: Receiving, refusals: Refusals): { evidence: string; lines: Line[] } {
+function billable(booking: Booking, receiving: Receiving, refusals: Refusals, cold: ColdChain,
+  custody: Custody, now: number): { evidence: string; lines: Line[] } {
   const quote = booking.quote;
   if (booking.state === "denied") {
     return { evidence: lookup(refusals, booking.id, "gate denial").hash,
@@ -59,6 +63,7 @@ function billable(booking: Booking, receiving: Receiving, refusals: Refusals): {
       lines: [{ basis: "no-show", cents: quote.noShowFee }] };
   }
   requireThat(booking.state === "received", "not-billable", booking.id);
+  requireThat(!temperatureTodo(cold, custody, booking, now), "quality-pending", booking.id);
   const receipt = receiptFor(receiving, booking.id);
   const decision = receiving.resolutions[booking.id];
   requireThat(receipt.status === "matched" || decision !== undefined, "unresolved-receipt", booking.id);
@@ -71,7 +76,7 @@ function billable(booking: Booking, receiving: Receiving, refusals: Refusals): {
 }
 
 export function generateBill(ledger: Ledger, slots: Slots, bookings: Bookings, manifests: Manifests,
-  receiving: Receiving, refusals: Refusals, input: Data, ctx: Context) {
+  receiving: Receiving, refusals: Refusals, cold: ColdChain, custody: Custody, input: Data, ctx: Context) {
   allow(ctx.actor, "finance");
   fields(input, ["id", "booking", "revision"]);
   const key = id(input.id);
@@ -80,7 +85,7 @@ export function generateBill(ledger: Ledger, slots: Slots, bookings: Bookings, m
   available(ledger.byBooking, booking.id, "booking bill");
   requireThat(booking.revision === integer(input.revision, "booking revision"), "stale-booking", booking.id);
   const manifest = manifestForBooking(manifests, slots, booking);
-  const { evidence, lines } = billable(booking, receiving, refusals);
+  const { evidence, lines } = billable(booking, receiving, refusals, cold, custody, ctx.now);
   const body = { id: key, booking: booking.id, carrier: booking.carrier, tariff: booking.quote.book,
     currency: booking.quote.currency, manifest: manifest.hash, evidence, lines,
     total: sum(lines.map(line => line.cents)), issuedAt: ctx.now, issuedBy: ctx.actor.name };

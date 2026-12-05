@@ -29,8 +29,9 @@ export class Session {
       { actor, revision, now }) as T);
   }
 
-  book(id: string, kg: number, units: number, kind = "dry", actor = carrier, slot = "slot-one") {
-    const terms = { slot, load: { kg, units }, kind };
+  book(id: string, kg: number, units: number, kind = "dry", actor = carrier, slot = "slot-one",
+    temp = { min: 0, max: 4, maxExposureMs: 1_800_000 }) {
+    const terms = { slot, load: { kg, units }, kind, ...(kind === "chilled" ? { temp } : {}) };
     const quote = this.query<{ termsHash: string }>(actor, "booking.estimate", terms);
     return this.command<Booking>(actor, "booking.reserve", {
       ...terms, id, consignment: id + "-piece", termsHash: quote.termsHash,
@@ -62,6 +63,46 @@ export class Session {
   place(booking: string, note: GateNote, bay = "cold") {
     return this.command(gate, "yard.place", { id: "place-" + booking + "-" + this.commandId,
       booking, bay, measurement: note.hash });
+  }
+
+  fail(bay: string, at?: number) {
+    return this.command(clerk, "cooling.fail", { id: "outage-" + bay + "-" + this.commandId,
+      bay, at: at ?? this.now });
+  }
+
+  recover(bay: string, at?: number) {
+    return this.command(clerk, "cooling.recover", { bay, at: at ?? this.now });
+  }
+
+  report(bay: string, device: string, spans: { from: number; to: number; celsius: number }[], seed = "f") {
+    return this.command(clerk, "cooling.report", { id: "report-" + bay + "-" + this.commandId,
+      bay, device, spans, evidence: evidence(seed) });
+  }
+
+  relocate(booking: string, to: string) {
+    return this.command<{ bay: string }>(gate, "yard.move", { id: "move-" + booking + "-" + this.commandId,
+      booking, to, reason: "停冷移仓" });
+  }
+
+  platform(booking: string) {
+    return this.command(gate, "yard.platform", { id: "stay-" + booking + "-" + this.commandId, booking });
+  }
+
+  temp(booking: string, actor = clerk) {
+    return this.query<{
+      token?: string;
+      todo: boolean;
+      terms?: { min: number; max: number; maxExposureMs: number };
+      custody: { kind: string; ref: string; from: number; to?: number }[];
+      assessment?: { affected: boolean; status: string; exposureMs: number; gapMs: number;
+        exposures: { from: number; to: number }[]; gaps: { from: number; to: number }[] };
+      disposition?: { outcome: string; hash: string };
+    }>(actor, "temp.status", { booking });
+  }
+
+  dispose(booking: string, token: string, outcome: string, actor = clerk, seed = "9") {
+    return this.command(actor, "quality.dispose", { id: "dispose-" + booking + "-" + this.commandId,
+      booking, token, outcome, evidence: evidence(seed), reason: "温控复核处置" });
   }
 
   depart(slotRevision: number) {
